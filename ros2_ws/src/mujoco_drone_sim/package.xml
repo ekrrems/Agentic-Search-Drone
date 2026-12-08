@@ -20,6 +20,7 @@
   <exec_depend>mujoco_rigvis_bridge</exec_depend>
   <exec_depend>drone_skills</exec_depend>
   <exec_depend>drone_safety</exec_depend>
+  <exec_depend>drone_explore</exec_depend>
   <!-- pip install mujoco (not a ROS package) -->
 
   <export>

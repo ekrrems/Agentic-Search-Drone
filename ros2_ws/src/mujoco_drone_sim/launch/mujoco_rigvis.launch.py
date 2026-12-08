@@ -101,6 +101,11 @@ def generate_launch_description() -> LaunchDescription:
     skills = Node(package="drone_skills", executable="skills_node", name="skills_node", output="screen",
                   parameters=[skills_cfg], condition=IfCondition(LaunchConfiguration("skills")))
 
+    # Occupancy grid + A* planner + frontiers (goto follows its paths, the agent explores with it)
+    explore_cfg = os.path.join(get_package_share_directory("drone_explore"), "config", "explore.yaml")
+    explore = Node(package="drone_explore", executable="explore_node", name="explore_node", output="screen",
+                   parameters=[explore_cfg], condition=IfCondition(LaunchConfiguration("explore")))
+
     rviz = Node(
         package="rviz2",
         executable="rviz2",
@@ -124,6 +129,7 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("rigvis", default_value="true"),
         DeclareLaunchArgument("depth", default_value="true"),
         DeclareLaunchArgument("skills", default_value="true"),
+        DeclareLaunchArgument("explore", default_value="true"),
         DeclareLaunchArgument("depth_hz", default_value="2.0"),
         DeclareLaunchArgument("mujoco_gl", default_value=""),
         DeclareLaunchArgument("output_dir", default_value=os.path.join(project, "output", "rigvis")),
@@ -134,5 +140,6 @@ def generate_launch_description() -> LaunchDescription:
         depth,
         safety,
         skills,
+        explore,
         rviz,
     ])

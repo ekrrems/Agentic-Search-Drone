@@ -11,7 +11,7 @@ import time
 import numpy as np
 import rclpy
 from drone_interfaces.action import GoTo, LookAround
-from drone_interfaces.srv import GetState
+from drone_interfaces.srv import GetFrontiers, GetState
 from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -42,6 +42,7 @@ class RobotTools:
         self.goto_ac = ActionClient(n, GoTo, "/skills/goto")
         self.look_ac = ActionClient(n, LookAround, "/skills/look_around")
         self.state_cl = n.create_client(GetState, "/skills/get_state")
+        self.frontier_cl = n.create_client(GetFrontiers, "/explore/frontiers")
         self.stop_cl = n.create_client(Trigger, "/skills/stop")
         self.estop_cl = n.create_client(SetBool, "/safety/estop")
         self._img = None
@@ -112,6 +113,19 @@ class RobotTools:
     def get_state(self):
         r = self.state()
         return r.summary if r else "error: /skills/get_state not available (is skills_node running?)"
+
+    def frontiers(self):
+        """Unexplored edges of the map (xs, ys, sizes, distances, summary), best first, or None if
+        the explore node is not running."""
+        return self._call(self.frontier_cl, GetFrontiers.Request(), timeout=5.0)
+
+    def explored_status(self):
+        r = self.frontiers()
+        if r is None:
+            return "error: /explore/frontiers not available (is explore_node running?)"
+        best = "".join(f"; edge {k + 1} at x={x:.1f} y={y:.1f} ({s:.1f} m wide, {d:.1f} m away)"
+                       for k, (x, y, s, d) in enumerate(zip(r.xs[:3], r.ys[:3], r.sizes[:3], r.distances[:3])))
+        return r.summary + best
 
     def stop(self):
         r = self._call(self.stop_cl, Trigger.Request())

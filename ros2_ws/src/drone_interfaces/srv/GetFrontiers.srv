@@ -1,0 +1,9 @@
+# Unexplored edges of the map, best first (big and close), seen from the drone's current position.
+---
+float64[] xs          # goal point of each frontier (reachable, house frame)
+float64[] ys
+float64[] sizes       # m of edge to unknown space
+float64[] distances   # m of path from the drone
+float64 free_area     # m^2 mapped as free
+float64 occupied_area # m^2 mapped as occupied
+string summary

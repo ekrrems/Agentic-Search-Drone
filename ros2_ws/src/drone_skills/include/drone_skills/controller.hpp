@@ -2,7 +2,9 @@
 // (forward, left, up, yaw rate). Plain C++17, no ROS, so it can be unit-tested.
 #pragma once
 
+#include <cstddef>
 #include <optional>
+#include <vector>
 
 namespace drone_skills
 {
@@ -42,6 +44,25 @@ Command gotoCommand(const Pose & p, double gx, double gy, double gz,
 
 bool goalReached(const Pose & p, double gx, double gy, double gz,
   std::optional<double> goal_yaw, const GotoParams & prm);
+
+// Path following (pure pursuit style): instead of flying at the far goal, fly at a point `lookahead`
+// metres further along the planned path. The drone cuts corners smoothly and never stops at the
+// intermediate waypoints.
+struct PathPoint
+{
+  double x = 0.0, y = 0.0;
+};
+
+struct Lookahead
+{
+  double x = 0.0, y = 0.0;      // point to fly toward
+  double remaining = 0.0;       // m along the path from the drone's projection to the end
+  bool is_final = false;        // the target is the last point (then use the goal yaw, slow down)
+};
+
+// seg: index of the path segment the drone is on; only moves forward (pass 0 for a new path).
+Lookahead lookaheadTarget(const std::vector<PathPoint> & path, double px, double py, double lookahead,
+  std::size_t & seg);
 
 // World-frame velocity (vx, vy) -> heading frame (forward, left) for a drone with heading yaw.
 void worldToHeading(double vx, double vy, double yaw, double & forward, double & left);

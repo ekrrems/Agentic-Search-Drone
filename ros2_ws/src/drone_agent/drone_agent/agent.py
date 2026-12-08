@@ -25,6 +25,7 @@ Rules:
   A place saved by an older survey ("spot_N") is where the drone WAS, not where the object is.
 - goto takes ABSOLUTE house coordinates. For moves relative to the drone ("1 m forward",
   "turn left", "go up a bit") use move_relative.
+- explored_status tells how much of the house is mapped and where the unexplored areas are.
 - Use remember_place to save the current spot under a name.
 - After arriving somewhere new, use look_around and/or describe_view to see what is there.
 - If a tool reports a failure (stuck, rejected, e-stop), say so and try a reasonable alternative or ask.
@@ -54,6 +55,10 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {"name": {"type": "string"}},
                        "required": ["name"]}}},
     {"type": "function", "function": {
+        "name": "explored_status",
+        "description": "How much of the house is mapped, and where the nearest unexplored areas are.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
         "name": "move_relative",
         "description": "Move relative to the drone itself: metres forward/left/up and degrees to turn "
                        "(left = positive). Use this for requests like 'move 1 m forward' or 'turn around'.",
@@ -72,9 +77,10 @@ TOOLS = [
                        "required": ["name"]}}},
     {"type": "function", "function": {
         "name": "survey_house",
-        "description": ("Visit a grid of points over the whole house; at each one look in several "
-                        "directions, describe what is visible, guess the room type and save it as a "
-                        "numbered spot. Slow (several minutes). Use when the house or a place is unknown."),
+        "description": ("Explore the house: fly to the unexplored areas of the map one after another "
+                        "(paths go through doors), look in several directions at each stop, describe "
+                        "what is visible, guess the room type and save it as a numbered spot. Slow "
+                        "(several minutes). Use when the house or a place is unknown."),
         "parameters": {"type": "object", "properties": {
             "target": {"type": "string", "description": ("object to look for, e.g. 'fridge': the "
                        "survey stops as soon as it is seen and the drone stays there facing it")},

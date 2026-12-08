@@ -13,7 +13,7 @@ from pathlib import Path
 from .agent import Agent, ollama_chat_fn
 from .places import Places
 from . import vlm
-from .survey import survey
+from .survey import explore, survey
 from . import localize
 
 
@@ -80,6 +80,12 @@ def build_tools(robot, places, vlm_model, host, on_event=print):
 
     def survey_house(target=None, spacing=3.5, z=1.2):
         describe_fn = lambda img, q: vlm.describe(img, q, model=vlm_model, host=host)
+        # frontier exploration on the occupancy map; fixed grid of points if the explore node is off
+        res = explore(robot, places, describe_fn, z=float(z), target=target or None,
+                      on_event=on_event, find_fn=find_here)
+        if res is not None:
+            return res
+        on_event("  (explore node not running: using a fixed grid of points)")
         return survey(robot, places, describe_fn, spacing=float(spacing), z=float(z),
                       target=target or None, on_event=on_event, find_fn=find_here)
 
@@ -91,6 +97,7 @@ def build_tools(robot, places, vlm_model, host, on_event=print):
         "goto_place": goto_place,
         "move_relative": move_relative,
         "find_object": find_object,
+        "explored_status": robot.explored_status,
         "remember_place": remember_place,
         "list_places": places.describe,
         "look_around": robot.look_around,

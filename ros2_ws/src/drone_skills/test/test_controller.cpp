@@ -55,3 +55,25 @@ TEST(Controller, Reached)
   EXPECT_FALSE(goalReached({1.0, 1.0, 1.2, 0.0}, 1.5, 1.0, 1.2, std::nullopt, prm));
   EXPECT_FALSE(goalReached({1.0, 1.0, 1.2, 0.0}, 1.0, 1.0, 1.2, M_PI / 2, prm));   // wrong yaw
 }
+
+TEST(Controller, LookaheadFollowsTheCorner)
+{
+  // L-shaped path: east 3 m, then north 3 m
+  const std::vector<PathPoint> path = {{0, 0}, {3, 0}, {3, 3}};
+  std::size_t seg = 0;
+  Lookahead la = lookaheadTarget(path, 1.0, 0.1, 0.7, seg);
+  EXPECT_NEAR(la.x, 1.7, 1e-9);                    // 0.7 m ahead on the first leg
+  EXPECT_NEAR(la.y, 0.0, 1e-9);
+  EXPECT_NEAR(la.remaining, 5.0, 1e-9);
+  EXPECT_FALSE(la.is_final);
+  la = lookaheadTarget(path, 2.8, 0.0, 0.7, seg);   // near the corner: target already on the 2nd leg
+  EXPECT_NEAR(la.x, 3.0, 1e-9);
+  EXPECT_NEAR(la.y, 0.5, 1e-9);
+  EXPECT_EQ(seg, 0u);
+  la = lookaheadTarget(path, 3.0, 2.6, 0.7, seg);   // close to the end: the final point
+  EXPECT_TRUE(la.is_final);
+  EXPECT_NEAR(la.y, 3.0, 1e-9);
+  EXPECT_EQ(seg, 1u);
+  la = lookaheadTarget(path, 1.0, 0.0, 0.7, seg);   // never goes back to an earlier segment
+  EXPECT_EQ(seg, 1u);
+}

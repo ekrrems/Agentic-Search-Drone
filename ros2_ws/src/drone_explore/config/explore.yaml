@@ -1,0 +1,29 @@
+explore_node:
+  ros__parameters:
+    use_sim_time: true
+    resolution: 0.10          # m per cell
+    x_min: -10.5              # map bounds (house frame)
+    x_max: 10.5
+    y_min: -6.5
+    y_max: 6.5
+    band_lo: 0.8              # only obstacles at these heights block flying at ~1.2 m
+    band_hi: 1.8
+    max_range: 4.0            # m: farther depth only clears space, never marks obstacles
+    robot_radius: 0.38        # m: rotor tips 0.31 + margin (cells closer to walls are blocked)
+    clear_pref: 0.8           # m: paths prefer at least this distance to walls ...
+    clear_weight: 3.0         # ... how strongly
+    unknown_cost: 2.0         # unknown cells may be planned through, at 2x cost (re-planned as it maps)
+    allow_unknown: true
+    los_clearance: 0.5        # path shortening keeps at least this distance to walls
+    min_frontier_cells: 5     # ignore unexplored edges shorter than 0.5 m
+    pixel_stride: 6           # use every 6th pixel of each depth image
+    stereo_depth_topic: /fusion/depth_stereo
+    stereo_min_depth: 0.62    # SGBM saturates below ~0.53 m: wrong close matches
+    fused_depth_topic: /fusion/depth_fused
+    fused_min_depth: 0.2
+    camera_info_topic: /drone/camera/stereo_left/camera_info
+    odom_topic: /drone/odom
+    cam_x: 0.11               # left camera in the body frame (same as rigvis_mujoco.yaml)
+    cam_y: 0.08
+    cam_z: 0.04
+    publish_rate_hz: 1.0

@@ -202,3 +202,45 @@ def test_agent_nudges_announced_action():
     agent = Agent(lambda m, t: next(replies), {"survey_house": lambda: ran.append(1) or "ok"},
                   on_event=lambda s: None)
     assert agent.ask("survey") == "Done." and ran == [1]
+
+
+def test_explore_follows_frontiers_until_none(tmp_path):
+    from types import SimpleNamespace
+    from drone_agent.places import Places
+    from drone_agent.survey import explore
+
+    class R:
+        def __init__(self):
+            self.left = [[(1.0, 0.0), (5.0, 5.0)], [(5.0, 5.0)], []]   # frontier lists, map grows
+            self.calls = []
+
+        def frontiers(self):
+            pts = self.left[0] if self.left else []
+            fr = SimpleNamespace(xs=[p[0] for p in pts], ys=[p[1] for p in pts],
+                                 distances=[1.0] * len(pts), summary=f"{len(pts)} frontiers")
+            return fr
+
+        def goto(self, x, y, z=None, yaw=None):
+            self.calls.append((x, y, yaw))
+            if yaw is None and self.left:
+                self.left.pop(0)
+            return "arrived (final distance 0.05 m)"
+
+        def latest_image(self):
+            return "img"
+
+    r = R()
+    describe = lambda img, q: "bedroom" if "room" in q else "a bed"
+    out = explore(r, Places(tmp_path / "p.json"), describe, headings=2, on_event=lambda *_: None)
+    assert "Visited 2 places" in out
+    assert [c[:2] for c in r.calls if c[2] is None] == [(1.0, 0.0), (5.0, 5.0)]
+
+
+def test_explore_without_node_returns_none(tmp_path):
+    from drone_agent.places import Places
+    from drone_agent.survey import explore
+
+    class R:
+        def frontiers(self):
+            return None
+    assert explore(R(), Places(tmp_path / "p.json"), lambda i, q: "", on_event=lambda *_: None) is None

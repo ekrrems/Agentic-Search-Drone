@@ -8,6 +8,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/GoTo.action"
   "action/LookAround.action"
   "srv/GetState.srv"
+  "srv/PlanPath.srv"
+  "srv/GetFrontiers.srv"
 )
 
 ament_export_dependencies(rosidl_default_runtime)

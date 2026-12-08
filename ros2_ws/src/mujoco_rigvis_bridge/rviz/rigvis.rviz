@@ -56,6 +56,39 @@ Visualization Manager:
         Reliability Policy: Reliable
         History Policy: Keep Last
         Depth: 1
+    - Class: rviz_default_plugins/Map
+      Name: Explore costmap
+      Enabled: true
+      Color Scheme: costmap
+      Alpha: 0.6
+      Draw Behind: true
+      Topic:
+        Value: /explore/costmap
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Depth: 1
+    - Class: rviz_default_plugins/Path
+      Name: Planned path
+      Enabled: true
+      Color: 255; 170; 0
+      Line Style: Billboards
+      Line Width: 0.06
+      Topic:
+        Value: /explore/path
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Depth: 1
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Frontiers
+      Enabled: true
+      Topic:
+        Value: /explore/frontiers
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+        History Policy: Keep Last
+        Depth: 1
     - Class: rviz_default_plugins/PointCloud2
       Name: Sparse map
       Enabled: true

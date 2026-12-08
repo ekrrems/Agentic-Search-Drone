@@ -9,7 +9,11 @@ skills_node:
     stuck_timeout_s: 12.0   # no 0.1 m progress for this long -> abort "stuck" (slow turns: a 180 deg turn takes ~6 s)
     goto_timeout_s: 120.0
     blocked_dist: 0.7       # obstacle this close ahead (front camera) ...
-    blocked_timeout_s: 1.5  # ... for this long -> goto aborts with "blocked"
+    blocked_timeout_s: 1.5  # ... for this long -> re-plan (twice), then goto aborts with "blocked"
+    use_planner: true       # follow A* paths from /explore/plan (drone_explore) if it is running
+    lookahead: 0.7          # m: fly toward the point this far ahead on the path (smooth corners)
+    replan_period_s: 2.0    # re-plan while flying: the map grows
+    plan_timeout_s: 3.0     # no planner answer -> straight line
     fence_x_min: -10.0      # goals outside are refused (the safety node also enforces it)
     fence_x_max: 10.0
     fence_y_min: -6.5

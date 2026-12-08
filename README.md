@@ -50,6 +50,7 @@ flowchart LR
 | `drone_skills` | ROS 2 actions/services the agent uses: `goto`, `look_around`, `get_state`, `stop`. |
 | `drone_interfaces` | Action and service definitions. |
 | `drone_agent` | LLM agent (local Ollama): tool calling, places memory, house survey, VLM object search, 3D object localization (bounding box + depth + pose). |
+| `drone_explore` | 2D occupancy grid from depth (log-odds, ray tracing in the flight height band), A* paths through doorways with a wall-clearance cost, and frontier exploration. `goto` follows its paths; `survey_house` explores with it. |
 | `drone_mapping` | Occupancy grid mapping, work in progress (my own C++ implementation). |
 
 ## What makes it work
@@ -116,8 +117,8 @@ Tests: `colcon test --packages-select drone_safety drone_skills drone_agent && c
 
 ## Limitations (next steps)
 
-- `goto` flies straight lines: places behind walls are reported as blocked. Next: occupancy grid +
-  A* with clearance cost through doorways, and a path follower for smoother flight.
+- Exploration is greedy (best frontier next) and objects are searched with a fixed 4-direction look
+  at each stop. Next: a coverage grid for "where haven't I looked yet" and VLM-guided frontier choice.
 - The agent's pose and obstacle memory still use the sim's odometry; RigVis is used for mapping.
 - Ideas after that: a learned recovery policy (RL) for tight spots, several drones splitting the
   house and merging their maps, feed-forward 3D reconstruction models next to RigVis.

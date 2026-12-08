@@ -1,0 +1,12 @@
+# Path on the explore occupancy grid (A*, through doorways, away from walls).
+# start_x/start_y NaN = the drone's current position.
+float64 start_x
+float64 start_y
+float64 goal_x
+float64 goal_y
+---
+bool success
+string message
+float64[] xs          # start, corners, goal (house frame, m)
+float64[] ys
+float64 length        # m along the points
