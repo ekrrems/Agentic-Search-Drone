@@ -1,0 +1,12 @@
+# Fly to a position in the odom frame (metres).
+float64 x
+float64 y
+float64 z               # NaN = keep the current altitude
+float64 yaw             # NaN = face the direction of travel, keep heading at the end
+float64 max_speed       # m/s, 0 = use the node's default
+---
+bool success
+string message          # e.g. "arrived", "stuck: no progress for 5 s", "rejected: outside geofence"
+float64 final_distance  # m from the goal when it ended
+---
+float64 distance_remaining

@@ -14,6 +14,7 @@
 //
 // Pure plumbing: all estimation stays inside RigVis.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -146,6 +147,7 @@ struct StereoInput
   builtin_interfaces::msg::Time stamp;
   cv::Mat left;
   cv::Mat right;
+  cv::Mat color;   // BGR left image, only for coloring the dense map (empty if dense_color is off)
 };
 
 }  // namespace
@@ -188,13 +190,35 @@ public:
 		"body_T_right_camera");
 
 	useImu_ = declare_parameter<bool>("use_imu", true);
+	// IMU-predicted motion as the frontend's prediction (instead of constant velocity), and a
+	// gate that rejects PnP poses far from it (wrong solutions on nearly blank views).
+	imuMotionPrior_ = declare_parameter<bool>("imu_motion_prior", true);
+	priorGateTranslation_m_ = declare_parameter<double>("prior_gate_translation_m", 0.20);
+	priorGateRotation_deg_ = declare_parameter<double>("prior_gate_rotation_deg", 6.0);
+	// Loop closure limits for a house (RigVis defaults are for KITTI: 50 m search, no limit).
+	loopMaxCorrection_m_ = declare_parameter<double>("loop_max_correction_m", 1.0);
+	loopMaxCorrection_deg_ = declare_parameter<double>("loop_max_correction_deg", 15.0);
+	loopSearchRadius_m_ = declare_parameter<double>("loop_search_radius_m", 4.0);
+	// Published pose: the frontend's (keyframe-consistent, loop-corrected, IMU-predicted while
+	// lost) or the loosely coupled VIO filter's. The dense map is built on the frontend's.
+	publishFusedPose_ = declare_parameter<bool>("publish_fused_pose", false);
 	publishTf_ = declare_parameter<bool>("publish_tf", true);
 	maxFrameQueue_ = static_cast<std::size_t>(declare_parameter<int>("max_frame_queue", 2));
 	sparsePeriod_s_ = declare_parameter<double>("sparse_publish_period_s", 1.0);
 	densePeriod_s_ = declare_parameter<double>("dense_publish_period_s", 3.0);
-	denseVoxel_m_ = declare_parameter<double>("dense_voxel_m", 0.08);
+	denseVoxel_m_ = declare_parameter<double>("dense_voxel_m", 0.05);
 	// Stereo depth noise grows with Z^2: indoors, far SGBM points are mostly streaks.
 	denseMaxDepth_m_ = declare_parameter<double>("dense_max_depth_m", 5.0);
+	// Dense stereo inside RigVis (per keyframe). Defaults are for KITTI (outdoor, far): indoors the
+	// near range matters, sim: fx 320 px, baseline 0.16 m -> at image_scale 0.5 the closest depth with
+	// 96 disparities is 160*0.16/96 = 0.27 m.
+	denseMinDepthSgbm_m_ = declare_parameter<double>("dense_min_depth_m", 0.3);
+	denseNumDisp_ = declare_parameter<int>("dense_num_disparities", 96);      // multiple of 16
+	denseImageScale_ = declare_parameter<double>("dense_image_scale", 0.5);
+	denseEveryNth_ = declare_parameter<int>("dense_every_nth_keyframe", 2);
+	densePixelStride_ = declare_parameter<int>("dense_pixel_stride", 2);
+	denseColor_ = declare_parameter<bool>("dense_color", true);            // RGB from the left camera
+	denseMinHits_ = declare_parameter<int>("dense_min_hits", 2);            // points per voxel to publish it
 	denseMapping_ = declare_parameter<bool>("dense_mapping", true);
 	denseIcp_ = declare_parameter<bool>("dense_icp", false);
 	localBa_ = declare_parameter<bool>("local_bundle_adjustment", true);
@@ -269,254 +293,288 @@ private:
 	// ---------------------------------------------------------------- callbacks
 	void onImu(const sensor_msgs::msg::Imu & m)
 	{
-	RigVis::ImuSample s;
-	s.timestamp_s = rclcpp::Time(m.header.stamp).seconds();
-	// Gazebo IMU on base_link is FLU, specific force (+9.81 z at rest):
-	// same convention as KITTI OXTS, which RigVis was written for.
-	s.acceleration = Eigen::Vector3d(
-		m.linear_acceleration.x, m.linear_acceleration.y, m.linear_acceleration.z);
-	s.angularVel = Eigen::Vector3d(m.angular_velocity.x, m.angular_velocity.y, m.angular_velocity.z);
-	std::scoped_lock lock(queueMutex_);
-	imuQueue_.push_back(s);
-	queueCv_.notify_one();
+		RigVis::ImuSample s;
+		s.timestamp_s = rclcpp::Time(m.header.stamp).seconds();
+		// Gazebo IMU on base_link is FLU, specific force (+9.81 z at rest):
+		// same convention as KITTI OXTS, which RigVis was written for.
+		s.acceleration = Eigen::Vector3d(
+			m.linear_acceleration.x, m.linear_acceleration.y, m.linear_acceleration.z);
+		s.angularVel = Eigen::Vector3d(m.angular_velocity.x, m.angular_velocity.y, m.angular_velocity.z);
+		std::scoped_lock lock(queueMutex_);
+		imuQueue_.push_back(s);
+		queueCv_.notify_one();
 	}
 
 	void onStereo(const Image::ConstSharedPtr & left, const Image::ConstSharedPtr & right)
 	{
-	StereoInput in;
-	try {
-		in.left = cv_bridge::toCvCopy(left, sensor_msgs::image_encodings::MONO8)->image;
-		in.right = cv_bridge::toCvCopy(right, sensor_msgs::image_encodings::MONO8)->image;
-	} catch (const std::exception & e) {
-		RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000, "cv_bridge: %s", e.what());
-		return;
-	}
-	in.stamp = left->header.stamp;
-	in.timestamp_s = rclcpp::Time(left->header.stamp).seconds();
+		StereoInput in;
+		try {
+			in.left = cv_bridge::toCvCopy(left, sensor_msgs::image_encodings::MONO8)->image;
+			in.right = cv_bridge::toCvCopy(right, sensor_msgs::image_encodings::MONO8)->image;
+			if (denseColor_) {
+				in.color = cv_bridge::toCvCopy(left, sensor_msgs::image_encodings::BGR8)->image;
+			}
+		} catch (const std::exception & e) {
+			RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000, "cv_bridge: %s", e.what());
+			return;
+		}
+		in.stamp = left->header.stamp;
+		in.timestamp_s = rclcpp::Time(left->header.stamp).seconds();
 
-	std::scoped_lock lock(queueMutex_);
-	frameQueue_.push_back(std::move(in));
-	while (frameQueue_.size() > maxFrameQueue_) {
-		frameQueue_.pop_front();  // SLAM slower than the camera: drop the oldest
-		++droppedFrames_;
-	}
-	queueCv_.notify_one();
+		std::scoped_lock lock(queueMutex_);
+		frameQueue_.push_back(std::move(in));
+		while (frameQueue_.size() > maxFrameQueue_) {
+			frameQueue_.pop_front();  // SLAM slower than the camera: drop the oldest
+			++droppedFrames_;
+		}
+		queueCv_.notify_one();
 	}
 
 	// ---------------------------------------------------------------- worker
 	bool tryCreateSlam()
 	{
-	std::scoped_lock lock(infoMutex_);
-	if (!leftInfo_ || !rightInfo_) {return false;}
+		std::scoped_lock lock(infoMutex_);
+		if (!leftInfo_ || !rightInfo_) {return false;}
 
-	RigVis::StereoCalibration calib;
-	calib.left = calibrationFromInfo(*leftInfo_);
-	calib.right = calibrationFromInfo(*rightInfo_);
-	calib.left_from_right = bodyFromLeft_.inverse() * bodyFromRight_;
-	calib.baseline_m = calib.left_from_right.translation().norm();
-	calib.has_color_camera = false;
-	calib.has_imu_extrinsics = true;
-	calib.camera_from_imu = bodyFromLeft_.inverse();  // IMU sits at base_link
+		RigVis::StereoCalibration calib;
+		calib.left = calibrationFromInfo(*leftInfo_);
+		calib.right = calibrationFromInfo(*rightInfo_);
+		calib.left_from_right = bodyFromLeft_.inverse() * bodyFromRight_;
+		calib.baseline_m = calib.left_from_right.translation().norm();
+		// The sim's left camera is RGB: it is its own "color camera", so the projection into the
+		// color image is just K of the left camera: [u v 1] ~ [K | 0] [X Y Z 1].
+		calib.has_color_camera = denseColor_;
+		calib.color_projection.setZero();
+		calib.color_projection(0, 0) = calib.left.fx;
+		calib.color_projection(1, 1) = calib.left.fy;
+		calib.color_projection(0, 2) = calib.left.cx;
+		calib.color_projection(1, 2) = calib.left.cy;
+		calib.color_projection(2, 2) = 1.0;
+		calib.has_imu_extrinsics = true;
+		calib.camera_from_imu = bodyFromLeft_.inverse();  // IMU sits at base_link
 
-	const Eigen::Vector3d t = calib.left_from_right.translation();
-	if (std::abs(t.y()) > 1e-3 || std::abs(t.z()) > 1e-3 ||
-		!calib.left_from_right.linear().isIdentity(1e-3))
-	{
-		RCLCPP_WARN(
-		get_logger(),
-		"Stereo pair is not a pure x-baseline (t = %.3f %.3f %.3f). RigVis assumes rectified input.",
-		t.x(), t.y(), t.z());
-	}
-	if (!calib.left.is_rectified) {
-		RCLCPP_WARN(get_logger(), "camera_info has distortion; RigVis expects rectified images.");
-	}
+		const Eigen::Vector3d t = calib.left_from_right.translation();
+		if (std::abs(t.y()) > 1e-3 || std::abs(t.z()) > 1e-3 ||
+			!calib.left_from_right.linear().isIdentity(1e-3))
+		{
+			RCLCPP_WARN(
+			get_logger(),
+			"Stereo pair is not a pure x-baseline (t = %.3f %.3f %.3f). RigVis assumes rectified input.",
+			t.x(), t.y(), t.z());
+		}
+		if (!calib.left.is_rectified) {
+			RCLCPP_WARN(get_logger(), "camera_info has distortion; RigVis expects rectified images.");
+		}
 
-	frontend_ = std::make_unique<RigVis::StereoFrontend>(calib);
-	frontend_->setLocalBundleAdjustment(localBa_);
-	frontend_->setDenseMapping(denseMapping_);
-	frontend_->setDenseIcp(denseIcp_);
+		frontend_ = std::make_unique<RigVis::StereoFrontend>(calib);
+		frontend_->setLocalBundleAdjustment(localBa_);
+		frontend_->setDenseMapping(denseMapping_);
+		frontend_->setDenseIcp(denseIcp_);
+		frontend_->setMotionPriorGate(priorGateTranslation_m_, priorGateRotation_deg_);
+		frontend_->setLoopLimits(loopMaxCorrection_m_, loopMaxCorrection_deg_, loopSearchRadius_m_);
+		{
+			RigVis::DenseCloudOptions opt = frontend_->denseOptions();
+			opt.minDepthMeters = denseMinDepthSgbm_m_;
+			opt.maxDepthMeters = std::max(denseMaxDepth_m_, denseMinDepthSgbm_m_ + 0.1);
+			opt.numDisparities = std::max(16, (denseNumDisp_ / 16) * 16);
+			opt.imageScale = denseImageScale_;
+			opt.everyNthKeyframe = static_cast<std::size_t>(std::max(1, denseEveryNth_));
+			opt.pixelStride = std::max(1, densePixelStride_);
+			frontend_->setDenseOptions(opt);
+		}
 
-	fusion_ = std::make_unique<RigVis::VisualInertialFusion>(calib);
-	RigVis::ImuNoise noise = fusion_->imuNoise();
-	if (vioGyroNoise_ > 0.0) {noise.gyroMeasurementStd = vioGyroNoise_;}
-	if (vioAccelNoise_ > 0.0) {noise.accelMeasurementStd = vioAccelNoise_;}
-	if (vioGyroWalk_ > 0.0) {noise.gyroBiasWalkStd = vioGyroWalk_;}
-	if (vioAccelWalk_ > 0.0) {noise.accelBiasWalkStd = vioAccelWalk_;}
-	fusion_->setImuNoise(noise);
+		fusion_ = std::make_unique<RigVis::VisualInertialFusion>(calib);
+		RigVis::ImuNoise noise = fusion_->imuNoise();
+		if (vioGyroNoise_ > 0.0) {noise.gyroMeasurementStd = vioGyroNoise_;}
+		if (vioAccelNoise_ > 0.0) {noise.accelMeasurementStd = vioAccelNoise_;}
+		if (vioGyroWalk_ > 0.0) {noise.gyroBiasWalkStd = vioGyroWalk_;}
+		if (vioAccelWalk_ > 0.0) {noise.accelBiasWalkStd = vioAccelWalk_;}
+		fusion_->setImuNoise(noise);
 
-	RCLCPP_INFO(
-		get_logger(), "RigVis created: %dx%d fx=%.1f fy=%.1f cx=%.1f cy=%.1f baseline=%.3f m, IMU %s",
-		calib.left.width, calib.left.height, calib.left.fx, calib.left.fy, calib.left.cx,
-		calib.left.cy, calib.baseline_m, useImu_ ? "on" : "off");
-	return true;
+		RCLCPP_INFO(
+			get_logger(), "RigVis created: %dx%d fx=%.1f fy=%.1f cx=%.1f cy=%.1f baseline=%.3f m, IMU %s",
+			calib.left.width, calib.left.height, calib.left.fx, calib.left.fy, calib.left.cx,
+			calib.left.cy, calib.baseline_m, useImu_ ? "on" : "off");
+		return true;
 	}
 
 	void workerLoop()
 	{
-	while (!stop_) {
-		if (!frontend_ && !tryCreateSlam()) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(100));
-		RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000, "Still waiting for camera_info...");
-		continue;
-		}
+		while (!stop_) {
+			if (!frontend_ && !tryCreateSlam()) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000, "Still waiting for camera_info...");
+			continue;
+			}
 
-		StereoInput frame;
-		std::vector<RigVis::ImuSample> imu;
-		{
-		std::unique_lock lock(queueMutex_);
-		queueCv_.wait_for(lock, std::chrono::milliseconds(200), [this] {
-			return stop_ || !frameQueue_.empty();
-		});
-		if (stop_) {break;}
-		if (frameQueue_.empty()) {continue;}
-		frame = std::move(frameQueue_.front());
-		frameQueue_.pop_front();
-		// Every IMU sample up to the image time goes in first (time order).
-		while (!imuQueue_.empty() && imuQueue_.front().timestamp_s <= frame.timestamp_s) {
-			imu.push_back(imuQueue_.front());
-			imuQueue_.pop_front();
+			StereoInput frame;
+			std::vector<RigVis::ImuSample> imu;
+			{
+			std::unique_lock lock(queueMutex_);
+			queueCv_.wait_for(lock, std::chrono::milliseconds(200), [this] {
+				return stop_ || !frameQueue_.empty();
+			});
+			if (stop_) {break;}
+			if (frameQueue_.empty()) {continue;}
+			frame = std::move(frameQueue_.front());
+			frameQueue_.pop_front();
+			// Every IMU sample up to the image time goes in first (time order).
+			while (!imuQueue_.empty() && imuQueue_.front().timestamp_s <= frame.timestamp_s) {
+				imu.push_back(imuQueue_.front());
+				imuQueue_.pop_front();
+			}
+			}
+			processFrame(frame, imu);
 		}
-		}
-		processFrame(frame, imu);
-	}
 	}
 
 	void processFrame(const StereoInput & in, const std::vector<RigVis::ImuSample> & imu)
 	{
-	if (in.timestamp_s <= lastFrameTime_s_) {return;}  // sim reset / out of order
-	lastFrameTime_s_ = in.timestamp_s;
+		if (in.timestamp_s <= lastFrameTime_s_) {return;}  // sim reset / out of order
+		lastFrameTime_s_ = in.timestamp_s;
 
-	for (const auto & s : imu) {
-		if (s.timestamp_s > lastImuTime_s_) {
-		fusion_->addImu(s);
-		lastImuTime_s_ = s.timestamp_s;
+		for (const auto & s : imu) {
+			if (s.timestamp_s > lastImuTime_s_) {
+			fusion_->addImu(s);
+			lastImuTime_s_ = s.timestamp_s;
+			}
 		}
-	}
 
-	RigVis::StereoFrame stereo;
-	stereo.timestamp_s = in.timestamp_s;
-	stereo.left.timestamp_s = in.timestamp_s;
-	stereo.right.timestamp_s = in.timestamp_s;
-	stereo.left.image = in.left;
-	stereo.right.image = in.right;
+		RigVis::StereoFrame stereo;
+		stereo.timestamp_s = in.timestamp_s;
+		stereo.left.timestamp_s = in.timestamp_s;
+		stereo.right.timestamp_s = in.timestamp_s;
+		stereo.left.image = in.left;
+		stereo.right.image = in.right;
+		stereo.color = in.color;
 
-	const auto t0 = std::chrono::steady_clock::now();
-	frontend_->process(stereo);
-	const double ms =
-		std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		if (useImu_ && imuMotionPrior_) {
+			Eigen::Isometry3d previousFromCurrent;
+			if (fusion_->predictCameraMotion(stereo.timestamp_s, previousFromCurrent)) {
+				frontend_->setMotionPrior(previousFromCurrent);
+			}
+		}
 
-	const RigVis::FrameStats & stats = frontend_->lastStats();
-	const bool visualValid =
-		(stats.path == "local" || stats.path == "prev_stereo" || stats.path == "init") &&
-		!stats.loopCorrected;
-	fusion_->addCameraFrame(stereo.timestamp_s, frontend_->currentPose(), visualValid);
+		const auto t0 = std::chrono::steady_clock::now();
+		frontend_->process(stereo);
+		const double ms =
+			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
-	// Anchor RigVis' world to the parent frame when the map is first created.
-	if (!anchored_ && stats.path == "init") {
-		anchorMap(in.stamp);
-	}
-	if (!anchored_) {
+		const RigVis::FrameStats & stats = frontend_->lastStats();
+		const bool visualValid =
+			(stats.path == "local" || stats.path == "prev_stereo" || stats.path == "init") &&
+			!stats.loopCorrected;
+		fusion_->addCameraFrame(stereo.timestamp_s, frontend_->currentPose(), visualValid);
+
+		// Anchor RigVis' world to the parent frame when the map is first created.
+		if (!anchored_ && stats.path == "init") {
+			anchorMap(in.stamp);
+		}
+		if (!anchored_) {
+			RCLCPP_INFO_THROTTLE(
+			get_logger(), *get_clock(), 2000, "Waiting for map init (path=%s, stereo=%zu)",
+			stats.path.c_str(), stats.stereoMatches);
+			return;
+		}
+
+		const Eigen::Isometry3d worldFromCamera =
+			(useImu_ && publishFusedPose_) ? fusion_->cameraPose() : frontend_->currentPose();
+		const Eigen::Isometry3d mapFromBody = bodyFromLeft_ * worldFromCamera * bodyFromLeft_.inverse();
+		publishPose(mapFromBody, in.stamp);
+
+		const double now_s = in.timestamp_s;
+		if (now_s - lastSparsePub_s_ >= sparsePeriod_s_) {
+			publishSparse(in.stamp);
+			lastSparsePub_s_ = now_s;
+		}
+		if (denseMapping_ && now_s - lastDensePub_s_ >= densePeriod_s_) {
+			publishDense(in.stamp);
+			lastDensePub_s_ = now_s;
+		}
+
 		RCLCPP_INFO_THROTTLE(
-		get_logger(), *get_clock(), 2000, "Waiting for map init (path=%s, stereo=%zu)",
-		stats.path.c_str(), stats.stereoMatches);
-		return;
-	}
-
-	const Eigen::Isometry3d worldFromCamera =
-		useImu_ ? fusion_->cameraPose() : frontend_->currentPose();
-	const Eigen::Isometry3d mapFromBody = bodyFromLeft_ * worldFromCamera * bodyFromLeft_.inverse();
-	publishPose(mapFromBody, in.stamp);
-
-	const double now_s = in.timestamp_s;
-	if (now_s - lastSparsePub_s_ >= sparsePeriod_s_) {
-		publishSparse(in.stamp);
-		lastSparsePub_s_ = now_s;
-	}
-	if (denseMapping_ && now_s - lastDensePub_s_ >= densePeriod_s_) {
-		publishDense(in.stamp);
-		lastDensePub_s_ = now_s;
-	}
-
-	RCLCPP_INFO_THROTTLE(
-		get_logger(), *get_clock(), 2000,
-		"t=%.2f path=%s feat=%zu stereo=%zu inl=%zu kf=%zu pts=%zu ba=%s loop=%s vio=%s %.1f ms drop=%zu",
-		now_s, stats.path.c_str(), stats.features, stats.stereoMatches, stats.localInliers,
-		frontend_->keyframes().size(), frontend_->mapPoints().size(),
-		stats.bundleAdjustmentRan ? "y" : "n", stats.loopCorrected ? "y" : "n",
-		fusion_->initialized() ? "y" : "n", ms, droppedFrames_.load());
+			get_logger(), *get_clock(), 2000,
+			"t=%.2f path=%s%s feat=%zu stereo=%zu inl=%zu kf=%zu pts=%zu ba=%s loop=%s vio=%s %.1f ms drop=%zu",
+			now_s, stats.path.c_str(), stats.rejectedByPrior ? "(imu-gate)" : "", stats.features,
+			stats.stereoMatches, stats.localInliers,
+			frontend_->keyframes().size(), frontend_->mapPoints().size(),
+			stats.bundleAdjustmentRan ? "y" : "n", stats.loopCorrected ? "y" : "n",
+			fusion_->initialized() ? "y" : "n", ms, droppedFrames_.load());
 	}
 
 	// ---------------------------------------------------------------- outputs
 	void anchorMap(const builtin_interfaces::msg::Time & stamp)
 	{
-	Eigen::Isometry3d parentFromMap = Eigen::Isometry3d::Identity();
-	{
-		std::scoped_lock lock(gtMutex_);
-		if (latestGt_) {
-		parentFromMap = *latestGt_;  // map = body frame at init, placed at its true pose
-		RCLCPP_INFO(get_logger(), "Map anchored to ground truth at init.");
-		} else {
-		RCLCPP_WARN(get_logger(), "No ground truth yet: %s -> %s is identity.",
-			parentFrame_.c_str(), mapFrame_.c_str());
+		Eigen::Isometry3d parentFromMap = Eigen::Isometry3d::Identity();
+		{
+			std::scoped_lock lock(gtMutex_);
+			if (latestGt_) {
+			parentFromMap = *latestGt_;  // map = body frame at init, placed at its true pose
+			RCLCPP_INFO(get_logger(), "Map anchored to ground truth at init.");
+			} else {
+			RCLCPP_WARN(get_logger(), "No ground truth yet: %s -> %s is identity.",
+				parentFrame_.c_str(), mapFrame_.c_str());
+			}
 		}
-	}
-	parentFromMap_ = parentFromMap;
-	if (publishTf_) {
-		staticTfBroadcaster_->sendTransform(
-		transformFromIsometry(parentFromMap, parentFrame_, mapFrame_, stamp));
-	}
-	anchored_ = true;
+		parentFromMap_ = parentFromMap;
+		if (publishTf_) {
+			staticTfBroadcaster_->sendTransform(
+			transformFromIsometry(parentFromMap, parentFrame_, mapFrame_, stamp));
+		}
+		anchored_ = true;
 	}
 
 	void publishPose(const Eigen::Isometry3d & mapFromBody, const builtin_interfaces::msg::Time & stamp)
 	{
-	nav_msgs::msg::Odometry odom;
-	odom.header.stamp = stamp;
-	odom.header.frame_id = mapFrame_;
-	odom.child_frame_id = baseFrame_;
-	odom.pose.pose = poseFromIsometry(mapFromBody);
-	odomPub_->publish(odom);
+		nav_msgs::msg::Odometry odom;
+		odom.header.stamp = stamp;
+		odom.header.frame_id = mapFrame_;
+		odom.child_frame_id = baseFrame_;
+		odom.pose.pose = poseFromIsometry(mapFromBody);
+		odomPub_->publish(odom);
 
-	if (publishTf_) {
-		tfBroadcaster_->sendTransform(transformFromIsometry(mapFromBody, mapFrame_, baseFrame_, stamp));
-	}
+		if (publishTf_) {
+			tfBroadcaster_->sendTransform(transformFromIsometry(mapFromBody, mapFrame_, baseFrame_, stamp));
+		}
 
-	geometry_msgs::msg::PoseStamped ps;
-	ps.header = odom.header;
-	ps.pose = odom.pose.pose;
-	path_.header = odom.header;
-	path_.poses.push_back(ps);
-	pathPub_->publish(path_);
+		geometry_msgs::msg::PoseStamped ps;
+		ps.header = odom.header;
+		ps.pose = odom.pose.pose;
+		path_.header = odom.header;
+		path_.poses.push_back(ps);
+		pathPub_->publish(path_);
 
-	// Ground truth in the same map frame, for a direct visual comparison.
-	std::optional<Eigen::Isometry3d> gt;
-	{
-		std::scoped_lock lock(gtMutex_);
-		gt = latestGt_;
-	}
-	if (gt) {
-		geometry_msgs::msg::PoseStamped g;
-		g.header = odom.header;
-		g.pose = poseFromIsometry(parentFromMap_.inverse() * *gt);
-		gtPath_.header = odom.header;
-		gtPath_.poses.push_back(g);
-		gtPathPub_->publish(gtPath_);
-	}
+		// Ground truth in the same map frame, for a direct visual comparison.
+		std::optional<Eigen::Isometry3d> gt;
+		{
+			std::scoped_lock lock(gtMutex_);
+			gt = latestGt_;
+		}
+		if (gt) {
+			geometry_msgs::msg::PoseStamped g;
+			g.header = odom.header;
+			g.pose = poseFromIsometry(parentFromMap_.inverse() * *gt);
+			gtPath_.header = odom.header;
+			gtPath_.poses.push_back(g);
+			gtPathPub_->publish(gtPath_);
+		}
 	}
 
 	void publishSparse(const builtin_interfaces::msg::Time & stamp)
 	{
-	const auto & points = frontend_->mapPoints();
-	std::vector<Eigen::Vector3f> xyz;
-	std::vector<std::uint8_t> gray;
-	xyz.reserve(points.size());
-	gray.reserve(points.size());
-	for (const auto & p : points) {
-		if (!p.valid) {continue;}
-		xyz.push_back((bodyFromLeft_ * p.positionWorld).cast<float>());
-		gray.push_back(p.intensity);
-	}
-	sparsePub_->publish(makeCloud(xyz, gray, stamp));
+		const auto & points = frontend_->mapPoints();
+		std::vector<Eigen::Vector3f> xyz;
+		std::vector<std::uint8_t> gray;
+		xyz.reserve(points.size());
+		gray.reserve(3 * points.size());
+		for (const auto & p : points) {
+			if (!p.valid) {continue;}
+			xyz.push_back((bodyFromLeft_ * p.positionWorld).cast<float>());
+			gray.push_back(p.intensity);
+			gray.push_back(p.intensity);
+			gray.push_back(p.intensity);
+		}
+		sparsePub_->publish(makeCloud(xyz, gray, stamp));
 	}
 
 	void publishDense(const builtin_interfaces::msg::Time & stamp)
@@ -530,7 +588,7 @@ private:
 	struct Voxel
 	{
 		Eigen::Vector3d sum = Eigen::Vector3d::Zero();
-		double gray = 0.0;
+		Eigen::Vector3d rgb = Eigen::Vector3d::Zero();
 		int n = 0;
 	};
 	const double inv = 1.0 / denseVoxel_m_;
@@ -548,29 +606,36 @@ private:
 	for (const auto & [id, cloud] : frontend_->denseClouds()) {
 		if (id >= keyframes.size() || !keyframes[id].active) {continue;}
 		const Eigen::Isometry3d mapFromCam = bodyFromLeft_ * keyframes[id].worldFromCamera;
+		const bool hasRgb = cloud.rgb.size() == 3 * cloud.pointsCamera.size();
 		for (std::size_t i = 0; i < cloud.pointsCamera.size(); ++i) {
-		if (cloud.pointsCamera[i].z() > denseMaxDepth_m_) {continue;}  // camera z = depth
+		const double depth = cloud.pointsCamera[i].z();   // camera z = depth
+		if (depth > denseMaxDepth_m_ || depth < denseMinDepthSgbm_m_) {continue;}
 		const Eigen::Vector3d p = mapFromCam * cloud.pointsCamera[i].cast<double>();
 		Voxel & v = voxels[key(p)];
 		v.sum += p;
-		v.gray += cloud.intensity[i];
+		if (hasRgb) {
+			v.rgb += Eigen::Vector3d(cloud.rgb[3 * i], cloud.rgb[3 * i + 1], cloud.rgb[3 * i + 2]);
+		} else {
+			v.rgb += Eigen::Vector3d::Constant(cloud.intensity[i]);
+		}
 		++v.n;
 		}
 	}
 	std::vector<Eigen::Vector3f> xyz;
-	std::vector<std::uint8_t> gray;
+	std::vector<std::uint8_t> rgb;
 	xyz.reserve(voxels.size());
-	gray.reserve(voxels.size());
+	rgb.reserve(3 * voxels.size());
 	for (const auto & [k, v] : voxels) {
+		if (v.n < denseMinHits_) {continue;}   // a voxel hit by one stray SGBM pixel is noise
 		xyz.push_back((v.sum / v.n).cast<float>());
-		gray.push_back(static_cast<std::uint8_t>(v.gray / v.n));
+		for (int c = 0; c < 3; ++c) {rgb.push_back(static_cast<std::uint8_t>(v.rgb[c] / v.n));}
 	}
-	densePub_->publish(makeCloud(xyz, gray, stamp));
+	densePub_->publish(makeCloud(xyz, rgb, stamp));
 #endif
 	}
 
 	sensor_msgs::msg::PointCloud2 makeCloud(
-	const std::vector<Eigen::Vector3f> & xyz, const std::vector<std::uint8_t> & gray,
+	const std::vector<Eigen::Vector3f> & xyz, const std::vector<std::uint8_t> & rgb,   // 3 per point
 	const builtin_interfaces::msg::Time & stamp) const
 	{
 	sensor_msgs::msg::PointCloud2 cloud;
@@ -585,28 +650,30 @@ private:
 		*x = xyz[i].x();
 		*y = xyz[i].y();
 		*z = xyz[i].z();
-		*r = *g = *b = gray[i];
+		*r = rgb[3 * i];
+		*g = rgb[3 * i + 1];
+		*b = rgb[3 * i + 2];
 	}
 	return cloud;
 	}
 
 	void exportOutputs()
 	{
-	if (outputDir_.empty() || !frontend_ || !anchored_) {return;}
-	try {
-		std::filesystem::create_directories(outputDir_);
-		const std::filesystem::path d(outputDir_);
-		frontend_->exportSparseMapPly((d / "map_sparse.ply").string());
-		frontend_->exportDenseMapPly((d / "map_dense.ply").string(), 0.05);
-		frontend_->exportCamerasPly((d / "map_cameras.ply").string());
-		frontend_->exportKeyframesCsv((d / "keyframes.csv").string());
-		std::ofstream f(d / "trajectory_final.txt");
-		f.precision(9);
-		for (const auto & pose : frontend_->finalTrajectory()) {RigVis::writeKittiPose(f, pose);}
-		std::cout << "[rigvis_bridge] exported map + trajectory to " << outputDir_ << std::endl;
-	} catch (const std::exception & e) {
-		std::cerr << "[rigvis_bridge] export failed: " << e.what() << std::endl;
-	}
+		if (outputDir_.empty() || !frontend_ || !anchored_) {return;}
+		try {
+			std::filesystem::create_directories(outputDir_);
+			const std::filesystem::path d(outputDir_);
+			frontend_->exportSparseMapPly((d / "map_sparse.ply").string());
+			frontend_->exportDenseMapPly((d / "map_dense.ply").string(), 0.05);
+			frontend_->exportCamerasPly((d / "map_cameras.ply").string());
+			frontend_->exportKeyframesCsv((d / "keyframes.csv").string());
+			std::ofstream f(d / "trajectory_final.txt");
+			f.precision(9);
+			for (const auto & pose : frontend_->finalTrajectory()) {RigVis::writeKittiPose(f, pose);}
+			std::cout << "[rigvis_bridge] exported map + trajectory to " << outputDir_ << std::endl;
+		} catch (const std::exception & e) {
+			std::cerr << "[rigvis_bridge] export failed: " << e.what() << std::endl;
+		}
 	}
 
 	// ---------------------------------------------------------------- members
@@ -616,9 +683,15 @@ private:
 	Eigen::Isometry3d bodyFromLeft_ = Eigen::Isometry3d::Identity();
 	Eigen::Isometry3d bodyFromRight_ = Eigen::Isometry3d::Identity();
 	Eigen::Isometry3d parentFromMap_ = Eigen::Isometry3d::Identity();
+	bool imuMotionPrior_ = true, publishFusedPose_ = false;
+	double priorGateTranslation_m_ = 0.20, priorGateRotation_deg_ = 6.0;
+	double loopMaxCorrection_m_ = 1.0, loopMaxCorrection_deg_ = 15.0, loopSearchRadius_m_ = 4.0;
 	bool useImu_ = true, publishTf_ = true, denseMapping_ = true, denseIcp_ = false, localBa_ = true;
 	std::size_t maxFrameQueue_ = 2;
-	double sparsePeriod_s_ = 1.0, densePeriod_s_ = 3.0, denseVoxel_m_ = 0.08, denseMaxDepth_m_ = 5.0;
+	double sparsePeriod_s_ = 1.0, densePeriod_s_ = 3.0, denseVoxel_m_ = 0.05, denseMaxDepth_m_ = 5.0;
+	double denseMinDepthSgbm_m_ = 0.3, denseImageScale_ = 0.5;
+	int denseNumDisp_ = 96, denseEveryNth_ = 2, densePixelStride_ = 2, denseMinHits_ = 2;
+	bool denseColor_ = true;
 	double vioGyroNoise_ = -1.0, vioAccelNoise_ = -1.0, vioGyroWalk_ = -1.0, vioAccelWalk_ = -1.0;
 
 	std::mutex infoMutex_;

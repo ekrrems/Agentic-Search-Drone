@@ -1,0 +1,7 @@
+# Turn a full circle on the spot (so the cameras see everything around).
+float64 yaw_rate        # rad/s, 0 = use the node's default
+---
+bool success
+string message
+---
+float64 turned_deg

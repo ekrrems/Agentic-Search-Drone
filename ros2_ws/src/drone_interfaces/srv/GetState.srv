@@ -1,0 +1,8 @@
+---
+float64 x
+float64 y
+float64 z
+float64 yaw             # rad, 0 = facing +x
+string activity         # idle | goto | look_around
+bool estop              # safety e-stop latched?
+string summary          # one readable line for the agent

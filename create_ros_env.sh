@@ -41,6 +41,8 @@ fi
 # Depth fusion (Depth Anything V2). pip torch bundles its own libomp: point it at the env's copy,
 # otherwise torch + OpenCV abort with "OMP: Error #15".
 "$CONDA" run -n "$ENV_NAME" python -m pip install torch transformers
+# LLM agent (drone_agent): Python client for a local Ollama server (brew install ollama)
+"$CONDA" run -n "$ENV_NAME" python -m pip install ollama
 TL=$("$CONDA" run -n "$ENV_NAME" python -c "import torch, os; print(os.path.join(os.path.dirname(torch.__file__), 'lib'))")
 PREFIX=$("$CONDA" run -n "$ENV_NAME" python -c "import sys; print(sys.prefix)")
 if [ -f "$TL/libomp.dylib" ] && [ ! -L "$TL/libomp.dylib" ] && [ -f "$PREFIX/lib/libomp.dylib" ]; then

@@ -95,11 +95,11 @@ Visualization Manager:
         Depth: 1
     - Class: rviz_default_plugins/PointCloud2
       Name: Depth cloud (fusion)
-      Enabled: true
+      Enabled: false
       Style: Points
       Size (Pixels): 2
       Color Transformer: RGB8
-      Decay Time: 30
+      Decay Time: 0
       Topic:
         Value: /fusion/cloud
         Durability Policy: Volatile

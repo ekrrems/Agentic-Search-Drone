@@ -10,6 +10,7 @@ ros2 launch mujoco_drone_sim mujoco_rigvis.launch.py
     rviz:=true|false
     rigvis:=true|false      false = only the simulator (e.g. to record a bag or for RL tests)
     depth:=true|false       stereo + Depth Anything fusion (/fusion/*); needs torch + transformers
+    skills:=true|false      skill server + safety node (GoTo, LookAround, GetState, Stop, e-stop)
     depth_hz:=<Hz>          fused frames per second (default 2; ~175 ms per frame on an M4)
     mujoco_gl:=egl|osmesa   only on Linux without a display (Docker); leave empty on macOS
 """
@@ -93,6 +94,13 @@ def generate_launch_description() -> LaunchDescription:
         }],
     )
 
+    # Skills + safety: every velocity command (skills, teleop, agent) goes /cmd_vel_raw -> safety -> sim
+    skills_cfg = os.path.join(get_package_share_directory("drone_skills"), "config", "skills.yaml")
+    safety = Node(package="drone_safety", executable="safety_node", name="safety_node", output="screen",
+                  parameters=[skills_cfg], condition=IfCondition(LaunchConfiguration("skills")))
+    skills = Node(package="drone_skills", executable="skills_node", name="skills_node", output="screen",
+                  parameters=[skills_cfg], condition=IfCondition(LaunchConfiguration("skills")))
+
     rviz = Node(
         package="rviz2",
         executable="rviz2",
@@ -115,6 +123,7 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("rviz", default_value="true"),
         DeclareLaunchArgument("rigvis", default_value="true"),
         DeclareLaunchArgument("depth", default_value="true"),
+        DeclareLaunchArgument("skills", default_value="true"),
         DeclareLaunchArgument("depth_hz", default_value="2.0"),
         DeclareLaunchArgument("mujoco_gl", default_value=""),
         DeclareLaunchArgument("output_dir", default_value=os.path.join(project, "output", "rigvis")),
@@ -123,5 +132,7 @@ def generate_launch_description() -> LaunchDescription:
         OpaqueFunction(function=sim_node),
         rigvis,
         depth,
+        safety,
+        skills,
         rviz,
     ])

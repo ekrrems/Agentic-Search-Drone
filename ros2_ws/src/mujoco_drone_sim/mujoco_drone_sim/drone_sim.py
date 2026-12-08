@@ -101,6 +101,13 @@ class DroneSim:
         self.reset()
 
         self.renderer = mujoco.Renderer(m, self.cfg.height, self.cfg.width) if render else None
+        # What the cameras see: MuJoCo shows geom groups 0-2 by default. The house puts its ceiling in
+        # group 4 (hidden in the interactive viewer so you can look in from above), but the drone's
+        # cameras must see it: otherwise the top of every image is a black void, which ruins depth
+        # (Depth Anything invents geometry there) and gives the SLAM nothing to track up there.
+        # Group 3 (the red collision boxes) stays hidden.
+        self.cam_opt = mujoco.MjvOption()
+        self.cam_opt.geomgroup[4] = 1
         fovy = m.cam_fovy[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, "stereo_left")]
         fy = (self.cfg.height / 2) / math.tan(math.radians(fovy) / 2)
         self.intrinsics = dict(fx=fy, fy=fy, cx=self.cfg.width / 2, cy=self.cfg.height / 2,
@@ -229,13 +236,13 @@ class DroneSim:
 
     # ------------------------------------------------------------------ rendering
     def render_camera(self, name: str) -> np.ndarray:
-        self.renderer.update_scene(self.data, camera=name)
+        self.renderer.update_scene(self.data, camera=name, scene_option=self.cam_opt)
         return self.renderer.render().copy()
 
     def render_depth(self, name: str = "stereo_left") -> np.ndarray:
         """Ground-truth depth (metres along the camera's optical axis), float32 HxW."""
         self.renderer.enable_depth_rendering()
-        self.renderer.update_scene(self.data, camera=name)
+        self.renderer.update_scene(self.data, camera=name, scene_option=self.cam_opt)
         depth = self.renderer.render().copy()
         self.renderer.disable_depth_rendering()
         return depth

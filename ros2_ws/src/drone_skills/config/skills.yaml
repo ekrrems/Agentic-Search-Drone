@@ -1,0 +1,59 @@
+skills_node:
+  ros__parameters:
+    use_sim_time: true
+    max_speed: 0.6          # m/s horizontal
+    max_vz: 0.4
+    max_yaw_rate: 0.5       # rad/s. Fast in-place turns make RigVis lose tracking (was 1.0)
+    pos_tolerance: 0.15     # m, "arrived"
+    look_yaw_rate: 0.4      # rad/s for look_around (one turn ~16 s), slow for SLAM (was 0.6)
+    stuck_timeout_s: 12.0   # no 0.1 m progress for this long -> abort "stuck" (slow turns: a 180 deg turn takes ~6 s)
+    goto_timeout_s: 120.0
+    blocked_dist: 0.7       # obstacle this close ahead (front camera) ...
+    blocked_timeout_s: 1.5  # ... for this long -> goto aborts with "blocked"
+    fence_x_min: -10.0      # goals outside are refused (the safety node also enforces it)
+    fence_x_max: 10.0
+    fence_y_min: -6.5
+    fence_y_max: 6.5
+    fence_z_min: 0.4
+    fence_z_max: 2.2
+
+safety_node:
+  ros__parameters:
+    use_sim_time: true
+    input_topic: /cmd_vel_raw
+    output_topic: /model/mapping_camera_drone/cmd_vel
+    max_speed_xy: 0.8       # m/s, hard limit for everything (skills, teleop, agent)
+    max_vz: 0.5
+    max_yaw_rate: 1.2
+    cmd_timeout_s: 1.0      # no input for this long -> hover (0 = hold the last command)
+    depth_topic: /fusion/depth_stereo          # cameras only (no sim ground truth), ~10 Hz
+    fallback_depth_topic: /fusion/depth_fused  # stereo + Depth Anything, ~2 Hz: fills stereo holes
+    depth_max_age_s: 0.5    # stereo older than this is ignored
+    fallback_max_age_s: 1.5 # fused depth older than this is ignored
+    unknown_stop_s: 2.0     # no usable depth this long -> forward motion blocked
+    stop_dist: 0.6          # m from the camera (rotor tips are 0.16 m ahead of it): no forward motion
+    reaction_s: 0.4         # s depth pipeline delay: forward speed always allows braking before stop_dist
+    brake_decel: 0.8        # m/s^2:  (clearance - stop_dist) >= v*reaction_s + v^2/(2*brake_decel)
+    slow_speed: 0.2         # m/s forward while the depth is unknown (up to unknown_stop_s)
+    max_side_speed: 0.25    # m/s sideways/backwards: no camera there
+    camera_info_topic: /drone/camera/stereo_left/camera_info
+    corridor_half_width: 0.40   # m: the box the drone sweeps flying ahead (rotor tips +-0.31 m)
+    corridor_up: 0.20           # m above the camera axis
+    corridor_down: 0.25         # m below it
+    corridor_max_range: 4.0     # m: ignore farther pixels
+    corridor_min_points: 25     # pixels needed to call it an obstacle (stereo outliers)
+    corridor_stride: 2
+    corridor_min_valid_frac: 0.10
+    stereo_min_depth: 0.62      # m: SGBM closest is fx*b/96 = 0.53 m; matches near that are mostly wrong
+    use_fused_min: true         # min(stereo, fused): Depth Anything fills stereo holes (blank walls, < 0.5 m)
+    memory_trigger_dist: 1.5    # remember obstacles closer than this (stereo is blind < ~0.5 m)
+    memory_clear_readings: 5    # fresh readings saying "clearly freer" before the memory is dropped
+    memory_max_yaw_change: 0.45 # rad: turned away -> memory dropped
+    fence_margin: 0.3       # m inside the fence where outward motion is blocked
+    fence_x_min: -10.0
+    fence_x_max: 10.0
+    fence_y_min: -6.5
+    fence_y_max: 6.5
+    fence_z_min: 0.3
+    fence_z_max: 2.4
+    rate_hz: 20.0

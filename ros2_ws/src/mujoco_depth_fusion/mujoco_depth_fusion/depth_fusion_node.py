@@ -5,7 +5,8 @@ Subscribes (MuJoCo sim, domain 43)
   /drone/camera/stereo_left/camera_info, /drone/camera/stereo_right/camera_info
   /drone/camera/stereo_left/depth_gt                                           32FC1, true depth
 Publishes
-  /fusion/depth_stereo, /fusion/depth_mono, /fusion/depth_fused               32FC1 (metres)
+  /fusion/depth_stereo                                                         32FC1 (m), fast (stereo_rate_hz)
+  /fusion/depth_mono, /fusion/depth_fused                                     32FC1 (m), rate_hz
   /fusion/cloud                                                                PointCloud2 (odom frame, rgb)
   TF base_link -> camera_stereo_left_optical_frame                             (static, camera mount)
 Uses /drone/odom (sim ground truth, same stamps as the images) to put each cloud straight into
@@ -13,8 +14,10 @@ the odom frame, so RViz needs no TF lookup for it (lookups at the image stamp ar
 camera-frame cloud flicker). Later: swap in the RigVis pose.
 Logs per frame: runtime of each step + AbsRel / RMSE / delta1 / coverage vs ground truth.
 
-Why a worker thread: the network takes much longer than a camera frame. Callbacks only keep the
-LATEST stereo pair; the worker processes it at most rate_hz times per second and drops the rest.
+Two worker threads, both working on the LATEST stereo pair (older pairs are dropped):
+  - stereo thread, up to stereo_rate_hz (10): stereo depth only (~10 ms) -> /fusion/depth_stereo.
+    Fast and from the cameras alone: this is what the safety node uses for obstacles.
+  - fusion thread, rate_hz (1-2): stereo + Depth Anything + fusion + cloud + metrics (~175 ms).
 Nothing upstream (simulator, RigVis) ever waits for this node.
 """
 
@@ -53,7 +56,8 @@ class DepthFusionNode(Node):
         super().__init__("depth_fusion")
         p = self.declare_parameter
         cam = "/drone/camera/stereo"
-        self.rate_hz = p("rate_hz", 1.0).value             # frames per second to process (network cost!)
+        self.rate_hz = p("rate_hz", 1.0).value             # fused frames per second (network cost!)
+        self.stereo_rate_hz = p("stereo_rate_hz", 10.0).value   # stereo-only depth for obstacle checks
         self.max_depth = p("max_depth", 8.0).value         # metres, for the cloud and the metrics
         self.cloud_stride = p("cloud_stride", 4).value     # use every Nth pixel for the point cloud
         mount = p("camera_mount_xyz", [0.11, 0.08, 0.04]).value  # left camera on base_link (MuJoCo X2)
@@ -82,11 +86,12 @@ class DepthFusionNode(Node):
         self._publish_camera_mount(mount)
 
         self.lock = threading.Lock()
+        self.stereo_lock = threading.Lock()                # one SGBM matcher object: one user at a time
         self.latest = None                                 # newest stereo pair, overwritten by callbacks
         self.last_t = 0.0
-        self.worker = threading.Thread(target=self._loop, daemon=True)
-        self.worker.start()
-        self.get_logger().info(f"depth fusion up, processing {self.rate_hz} Hz")
+        threading.Thread(target=self._loop, daemon=True).start()
+        threading.Thread(target=self._stereo_loop, daemon=True).start()
+        self.get_logger().info(f"depth fusion up: stereo {self.stereo_rate_hz} Hz, fused {self.rate_hz} Hz")
 
     # ------------------------------------------------------------------ inputs
     def _on_gt(self, m: Image):
@@ -121,6 +126,33 @@ class DepthFusionNode(Node):
         with self.lock:
             self.latest = (left, right)                    # keep only the newest; older ones are dropped
 
+    def _stereo_depth(self, left_gray, right_gray, fx, baseline):
+        with self.stereo_lock:
+            return depth_steps.stereo_depth(left_gray, right_gray, fx, baseline)
+
+    def _stereo_loop(self):
+        """Fast path: stereo depth for every new pair (up to stereo_rate_hz), published right away."""
+        last_stamp, last_t = None, 0.0
+        while rclpy.ok():
+            time.sleep(0.005)
+            if time.monotonic() - last_t < 1.0 / self.stereo_rate_hz or "left" not in self.info:
+                continue
+            with self.lock:
+                pair = self.latest
+            if pair is None or pair[0].header.stamp == last_stamp:
+                continue
+            last_stamp, last_t = pair[0].header.stamp, time.monotonic()
+            try:
+                left_msg, right_msg = pair
+                info_l, info_r = self.info["left"], self.info.get("right")
+                baseline = -info_r.p[3] / info_r.p[0] if info_r is not None and info_r.p[0] else 0.16
+                d = self._stereo_depth(_gray(_img_to_np(left_msg)), _gray(_img_to_np(right_msg)),
+                                       info_l.k[0], baseline)
+                if d is not None:
+                    self.pub["stereo"].publish(self._depth_msg(np.asarray(d, np.float32), left_msg.header))
+            except Exception as e:
+                self.get_logger().error(f"stereo failed: {type(e).__name__}: {e}", throttle_duration_sec=5.0)
+
     def _publish_camera_mount(self, xyz):
         t = TransformStamped()
         t.header.frame_id = "base_link"
@@ -139,9 +171,10 @@ class DepthFusionNode(Node):
             if time.monotonic() - self.last_t < 1.0 / self.rate_hz or "left" not in self.info:
                 continue
             with self.lock:
-                pair, self.latest = self.latest, None
-            if pair is None:
+                pair = self.latest                         # not consumed: the stereo thread uses it too
+            if pair is None or pair[0].header.stamp == getattr(self, "_fused_stamp", None):
                 continue
+            self._fused_stamp = pair[0].header.stamp
             self.last_t = time.monotonic()
             try:
                 self._process(*pair)
@@ -168,13 +201,13 @@ class DepthFusionNode(Node):
             times[name] = (time.perf_counter() - t0) * 1000
             return np.asarray(r, np.float32)
 
-        out["stereo"] = run("stereo", depth_steps.stereo_depth, left_gray, right_gray, fx, baseline)
+        out["stereo"] = run("stereo", self._stereo_depth, left_gray, right_gray, fx, baseline)
         rel = run("mono_net", depth_steps.mono_relative_depth, left_rgb)
         out["mono"] = run("align", depth_steps.align_scale, rel, out["stereo"])
         out["fused"] = run("fuse", depth_steps.fuse, out["stereo"], out["mono"])
 
         for name, d in out.items():
-            if d is not None:
+            if d is not None and name != "stereo":         # stereo is published by the fast thread
                 self.pub[name].publish(self._depth_msg(d, left_msg.header))
 
         best = next((out[n] for n in ("fused", "mono", "stereo") if out[n] is not None), None)
