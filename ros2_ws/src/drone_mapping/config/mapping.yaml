@@ -1,0 +1,15 @@
+mapping_node:
+  ros__parameters:
+    resolution: 0.10          # m per cell
+    origin_x: -11.0           # map covers x -11..11, y -7..7 (the AWS house is 19 x 11.4 m)
+    origin_y: -7.0
+    width: 220
+    height: 140
+    z_min: 0.3                # points below = floor: only mark the ray free
+    z_max: 2.0                # points above = ceiling: ignored
+    max_range: 5.0            # m, farther depth is too noisy
+    point_stride: 2           # use every 2nd point of the cloud
+    inflation_radius: 0.35    # m, drone radius + margin
+    publish_rate: 2.0         # Hz
+    frame_id: odom
+    use_sim_time: true

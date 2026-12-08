@@ -1,0 +1,17 @@
+mujoco_drone:
+  ros__parameters:
+    width: 640
+    height: 480
+    hfov_deg: 90.0
+    baseline_m: 0.16          # stereo_left / stereo_right at y = +-0.08, 0.10 m ahead of base_link
+    seed: 7                   # IMU noise RNG
+    # house_xml is set by the launch file: <project>/worlds/aws_small_house/house.xml
+    start_pos: [-3.5, 0.0, 1.2]  # AWS house living room
+    start_yaw: 0.0
+    camera_hz: 10.0
+    imu_hz: 200.0
+    accel_noise: 0.02         # m/s^2 per sample
+    gyro_noise: 0.002         # rad/s per sample
+    realtime_factor: 1.0      # <= 0: as fast as possible (sim time stays consistent via /clock)
+    cmd_vel_topic: /model/mapping_camera_drone/cmd_vel
+    cmd_timeout_s: 0.0        # 0 = hold last command (teleop_twist_keyboard style)

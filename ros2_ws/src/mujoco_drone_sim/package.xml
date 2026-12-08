@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>mujoco_drone_sim</name>
+  <version>0.1.0</version>
+  <description>MuJoCo quadrotor in a textured house: stereo + IMU + ground truth on the same topics as the Gazebo sim</description>
+  <maintainer email="ekremserdarozturk@hotmail.com">Ekrem</maintainer>
+  <license>MIT</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>rosgraph_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>mujoco_depth_fusion</exec_depend>
+  <exec_depend>mujoco_rigvis_bridge</exec_depend>
+  <!-- pip install mujoco (not a ROS package) -->
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

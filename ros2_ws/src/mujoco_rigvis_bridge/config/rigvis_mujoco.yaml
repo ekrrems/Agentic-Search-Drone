@@ -1,0 +1,43 @@
+rigvis_bridge:
+  ros__parameters:
+    use_sim_time: true
+
+    left_image_topic: /drone/camera/stereo_left/image_raw
+    right_image_topic: /drone/camera/stereo_right/image_raw
+    left_info_topic: /drone/camera/stereo_left/camera_info
+    right_info_topic: /drone/camera/stereo_right/camera_info
+    imu_topic: /drone/imu
+    # Simulator ground-truth pose. Used only to anchor the map and draw the ground-truth path.
+    # Set to "" on the real drone.
+    ground_truth_pose_topic: /drone/gazebo/pose
+
+    parent_frame: odom            # the simulator publishes odom -> base_link (truth)
+    map_frame: rigvis_map
+    base_frame: rigvis_base_link
+
+    # p_body = body_T_cam * p_cam, camera in optical convention (x right, y down, z fwd).
+    # MuJoCo Skydio X2: stereo_left (0.11, 0.08, 0.04), stereo_right (0.11, -0.08, 0.04).
+    body_T_left_camera:  [0.0, 0.0, 1.0, 0.11,  -1.0, 0.0, 0.0,  0.08,  0.0, -1.0, 0.0, 0.04,  0.0, 0.0, 0.0, 1.0]
+    body_T_right_camera: [0.0, 0.0, 1.0, 0.11,  -1.0, 0.0, 0.0, -0.08,  0.0, -1.0, 0.0, 0.04,  0.0, 0.0, 0.0, 1.0]
+
+    use_imu: true                 # false = pure stereo VO
+    publish_tf: true
+    max_frame_queue: 2            # drop older frames if RigVis falls behind
+
+    local_bundle_adjustment: true
+    dense_mapping: true
+    dense_icp: false
+    sparse_publish_period_s: 1.0
+    dense_publish_period_s: 5.0
+    dense_voxel_m: 0.08        # bigger = fewer points = lighter RViz
+    dense_max_depth_m: 5.0     # drop far stereo points (noisy streaks)
+
+    # IMU noise for the VIO filter. <= 0 keeps RigVis' defaults (gyro 0.005, accel 0.20, ...).
+    vio:
+      gyro_noise: -1.0
+      accel_noise: -1.0
+      gyro_bias_walk: -1.0
+      accel_bias_walk: -1.0
+
+    # Written on Ctrl+C: map_sparse.ply, map_dense.ply, map_cameras.ply, keyframes.csv, trajectory_final.txt
+    output_dir: ""                # set by the launch file to <project>/output/rigvis
