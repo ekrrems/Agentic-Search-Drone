@@ -6,6 +6,11 @@ is measured from depth, and the drone flies to it. Mapping runs on my own stereo
 ([RigVis](https://github.com/ekrrems/Stereo-inertial-slam)), everything runs locally on a MacBook
 (MuJoCo, ROS 2 Jazzy, Ollama), no cloud.
 
+![Drone flying through the house while RigVis builds the colored 3D map](docs/images/demo.gif)
+
+*Left: MuJoCo simulation and the drone's stereo camera. Right: the 3D map RigVis builds while it
+flies (offline replay of a recorded flight, sped up).*
+
 What a request looks like (illustrative trace, shortened):
 
 ```
@@ -60,6 +65,17 @@ flowchart LR
   the box's depth gives the 3D position, and the drone goes 1 m in front of it.
 - **Small-model guards for tool calling.** Tool calls written as text are parsed and executed,
   announced-but-not-done actions are nudged once, required models are checked at startup.
+
+## Quick start
+
+| Step | Command | What you should see |
+|---|---|---|
+| 1. Install (once) | `bash create_ros_env.sh && conda activate ros_env && bash setup.sh` | `Done. Run: bash run.sh` |
+| 2. Models (once) | `ollama pull qwen2.5:7b && ollama pull qwen2.5vl:7b` | both listed in `ollama list` |
+| 3. Start the drone | `bash run.sh viewer:=false` | RViz with the drone, path and growing map |
+| 4. Talk to it | `ros2 run drone_agent agent_cli` (2nd terminal, see Run) | `you>` prompt: try *"where are you"*, *"find the fridge and go near it"* |
+
+![Final map of the house](docs/images/map_final.jpg)
 
 ## Setup (macOS Apple Silicon, once)
 
